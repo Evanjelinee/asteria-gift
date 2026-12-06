@@ -1,3 +1,4 @@
+
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -297,16 +298,27 @@ const HERO_DEFAULT = "data:image/webp;base64,UklGRvJeAgBXRUJQVlA4IOZeAgBwLgidASq
 /* ---------- Баннер: заголовок + картинка (правится в админке) ---------- */
 const BKEY = 'ag_banner';
 let BANNER = { title:'Asteria Gift', img:'' };
-try {
-  const raw = localStorage.getItem(BKEY);
-  if (raw) { const b = JSON.parse(raw); if (b && typeof b === 'object') BANNER = Object.assign(BANNER, b); }
-} catch(e) {}
 const BANNER_TITLE = () => BANNER.title || 'Asteria Gift';
 const bannerSrc = () => BANNER.img || HERO_DEFAULT;
 // совместимость: старый код может обращаться к HERO
 const HERO = bannerSrc();
-function bannerSave() {
-  try { localStorage.setItem(BKEY, JSON.stringify(BANNER)); } catch(e) {}
+async function saveSetting(key, value) {
+  const c = await admClient();
+  const {data,error} = await c.from('settings').upsert({key,value,updated_at:new Date().toISOString()},{onConflict:'key'}).select('key').single();
+  if(error || !data) throw error || new Error('Нет прав на сохранение');
+}
+async function loadSettings() {
+  const c = await loadSb();
+  const {data,error} = await c.from('settings').select('key,value').in('key',['ag_banner',...Object.keys(INFO).map(k=>'ag_info_'+k)]);
+  if(error) throw error;
+  BANNER = {title:'Asteria Gift',img:''};
+  for(const k of Object.keys(INFO)) Object.assign(INFO[k], structuredClone(INFO_DEFAULT[k]));
+  for(const r of data || []) {
+    const v = typeof r.value === 'string' ? JSON.parse(r.value) : r.value;
+    if(!v || typeof v !== 'object') continue;
+    if(r.key === 'ag_banner') BANNER = {title: String(v.title || 'Asteria Gift'),img:String(v.img || '')};
+    else { const k=r.key.slice(8); if(INFO[k] && typeof v.intro==='string' && Array.isArray(v.items)) Object.assign(INFO[k],{intro:v.intro,items:v.items}); }
+  }
 }
 
 const LOCAL_PRODUCTS = [
@@ -328,17 +340,17 @@ const loadSb = () => sb ? Promise.resolve(sb) : new Promise((res, rej) => {
 });
 const rest = q => fetch(SUPABASE_URL + '/rest/v1/products?' + q, { headers: { apikey: SUPABASE_KEY } })
   .then(r => r.ok ? r.json() : r.json().catch(() => ({})).then(j => Promise.reject(new Error(j.message || ('HTTP ' + r.status)))));
-const LQ = 'select=slug,title,description,price,image_url,in_stock,is_published,sort_order,avito_url&is_published=eq.true&order=sort_order.asc,created_at.desc';
+const LQ = 'select=slug,title,description,price,image_url,images,availability,in_stock,is_published,sort_order,avito_url&is_published=eq.true&order=sort_order.asc,created_at.desc';
 const PP = new Map();
 const norm = r => !r ? null : Object.assign({}, r, {
   name: r.title != null ? r.title : (r.name || ''),
-  images: Array.isArray(r.images) ? r.images : (r.image_url ? [r.image_url] : (r.images ? [r.images] : [])),
+  images: Array.isArray(r.images) && r.images.length ? r.images : (r.image_url ? [r.image_url] : (r.images ? [r.images] : [])),
   availability: r.availability || (r.in_stock === false ? 'out_of_stock' : 'in_stock'),
   currency: r.currency || 'RUB'
 });
 const getP = slug => {
-  const h = PP.get(slug); if (h && Date.now() - h.t < 30000) return h.p;
-  const p = rest('select=*&slug=eq.' + encodeURIComponent(slug)).then(a => norm(a[0]));
+
+  const p = rest('select=*&is_published=eq.true&slug=eq.' + encodeURIComponent(slug)).then(a => norm(a[0]));
   p.catch(() => PP.delete(slug)); PP.set(slug, { t: Date.now(), p }); return p;
 };
 const SYM = { RUB:'₽', USD:'$', EUR:'€' };
@@ -354,14 +366,6 @@ if (tg) {
   try { if (tg.isVersionAtLeast && tg.isVersionAtLeast('8.0') && tg.requestFullscreen && !tg.isFullscreen && /^(android|ios)/.test(tg.platform || '')) tg.requestFullscreen(); } catch (e) {}
 }
 const TG_URL = 'https://t.me/asteriagiftt';
-// Восстанавливаем ранее сохранённые инфо-страницы
-try {
-  const saved = localStorage.getItem('ag_info');
-  if (saved) {
-    const data = JSON.parse(saved);
-    Object.keys(data).forEach(k => { if (INFO[k]) Object.assign(INFO[k], data[k]); });
-  }
-} catch(e) {}
 const openAvito = u => { if (!u) return; tg && tg.openLink ? tg.openLink(u) : window.open(u, '_blank', 'noopener,noreferrer'); };
 const img = (s, a, pr) => s
   ? `<img src="${esc(s)}" alt="${esc(a)}" ${pr === 'high' ? 'fetchpriority="high"' : pr === 'eager' ? '' : 'loading="lazy"'} decoding="async" onload="this.classList.add('in')" onerror="this.remove()">`
@@ -385,6 +389,9 @@ async function route() {
   document.getElementById('top').style.display = showTop ? 'flex' : 'none';
   document.body.classList.toggle('has-hero', h === '/');
   if (tg && tg.BackButton) h === '/' ? tg.BackButton.hide() : tg.BackButton.show();
+  const routeHash = location.hash;
+  try { await loadSettings(); } catch(e) { return notice('Не удалось загрузить настройки', em(e)); }
+  if(location.hash !== routeHash) return;
   const mi = h.match(/^\/info\/(\w+)$/);
   if (mi) return info(mi[1]);
   if (h === '/admin') return adminPage();
@@ -427,31 +434,21 @@ function drawList(data) {
 
 async function home() {
   const hh = location.hash;
-  if (!document.getElementById('list')) {
+  {
     $.innerHTML = `<div class="brand"><h1>${esc(BANNER_TITLE())}</h1><div class="bline"></div></div>
       <div class="hero"><img src="${bannerSrc()}" alt="${esc(BANNER_TITLE())}" fetchpriority="high" decoding="async"></div>
       <div class="catalog-title">Каталог</div>
       <div id="list"><div class="grid"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div></div>
       ${INFO_BTNS}`;
   }
-  let cached = null;
-  try { cached = JSON.parse(localStorage.getItem(LKEY) || 'null'); } catch (e) {}
-  if (Array.isArray(cached) && cached.length) drawList(cached); else { cached = null; drawList(localList()); }
-  let data = null, error = null;
-  try { data = await rest(LQ); } catch (e) { error = e; }
-  if (location.hash !== hh) return;
-  if (error || !Array.isArray(data)) {
-    if (error) console.warn('[FALCONIA] Supabase недоступен, показана локальная копия:', em(error));
-    return;
-  }
-  try { localStorage.setItem(LKEY, JSON.stringify(data)); } catch (e) {}
-  if (!cached || JSON.stringify(cached) !== JSON.stringify(data)) drawList(data);
+  try { const data = await rest(LQ); if(location.hash === hh) drawList(data); }
+  catch(e) { if(location.hash === hh) notice('Не удалось загрузить каталог',em(e)); }
 }
 
 /* ---------- Страница товара ---------- */
 const PC = new Map();
 async function product(slug) {
-  const hh = location.hash, c = PC.get(slug);
+  const hh = location.hash, c = null;
   if (c) renderProduct(c);
   else $.innerHTML = `<div class="pd"><button class="back" onclick="location.hash='#/'">← В каталог</button><div class="skeleton"></div></div>`;
   let p = null, error = null;
@@ -463,8 +460,7 @@ async function product(slug) {
   if (!c || JSON.stringify(c) !== JSON.stringify(p)) renderProduct(p);
 }
 function productFallback(slug, err) {
-  const l = localOne(slug);
-  if (l) return renderProduct(l);
+
   if (err) return notice('Не удалось загрузить товар', em(err));
   return notice('Товар не найден', 'Возможно, он скрыт или удалён.');
 }
@@ -546,6 +542,7 @@ const INFO = {
       ['Качество','Если что-то пошло не так, свяжитесь с нами: решим вопрос в кратчайшие сроки.']
     ]}
 };
+const INFO_DEFAULT = structuredClone(INFO);
 function info(key) {
   const d = INFO[key];
   if (!d) return notice('Страница не найдена', '');
@@ -591,7 +588,6 @@ function ambience() {
 }
 
 ambience();
-route();
 
 /* ================= АДМИН-ПАНЕЛЬ (#/admin) ================= */
 const ADM = { user:null, rows:[], edit:null, imgs:[] };
@@ -761,7 +757,7 @@ async function admList(note) {
       <button class="btn ghost2" id="aout">Выйти</button>
     </div>
     ${ADM.rows.length ? ADM.rows.map(r => {
-      const ph = Array.isArray(r.images) ? r.images[0] : (r.image_url || '');
+      const ph = norm(r).images[0] || '';
       return `<div class="card2"><div class="it">
         <div class="ph">${ph ? `<img src="${esc(ph)}" alt="">` : 'нет фото'}</div>
         <div class="info">
@@ -797,7 +793,7 @@ async function admDel(slug) {
   const r = ADM.rows.find(x => x.slug === slug); if (!r) return;
   if (!confirm('Удалить «' + r.name + '»? Действие необратимо.')) return;
   const sb = await admClient();
-  const { error } = await sb.from('products').delete().eq('id', r.id);
+  const { error } = await sb.from('products').delete().eq('id', r.id).select('id').single();
   if (error) return admList({ k:'err', t:admErr(error) });
   admList({ k:'ok', t:'Товар удалён.' });
 }
@@ -805,7 +801,7 @@ async function admDel(slug) {
 /* --- редактор --- */
 function admEdit(r) {
   ADM.edit = r;
-  ADM.imgs = r && Array.isArray(r.images) ? r.images.slice() : (r && r.images ? [r.images] : []);
+  ADM.imgs = r ? norm(r).images.slice() : [];
   const v = k => r ? (r[k] ?? '') : '';
   $.innerHTML = `<div class="ad">
     <h1>${r ? 'Изменить' : 'Новый товар'}</h1>
@@ -931,6 +927,8 @@ async function admSave() {
     price,
     description: g('f_desc') || null,
     image_url: ADM.imgs[0] || '',
+    images: ADM.imgs.slice(),
+    availability: g('f_avail'),
     avito_url: avito || null,
     in_stock: g('f_avail') === 'in_stock',
     is_published: document.getElementById('f_pub').checked,
@@ -940,8 +938,8 @@ async function admSave() {
   try {
     const sb = await admClient();
     const { error } = ADM.edit
-      ? await sb.from('products').update(row).eq('id', ADM.edit.id)
-      : await sb.from('products').insert(row);
+      ? await sb.from('products').update(row).eq('id', ADM.edit.id).select('id').single()
+      : await sb.from('products').insert(row).select('id').single();
     if (error) throw error;
     await admList({ k:'ok', t: ADM.edit ? 'Изменения сохранены.' : 'Товар добавлен.' });
   } catch (e) {
@@ -1032,14 +1030,13 @@ function admBanner() {
 
   document.getElementById('b_cancel').onclick = () => { admList(); };
 
-  document.getElementById('b_save').onclick = () => {
-    const t = document.getElementById('b_title').value.trim();
-    BANNER.title = t || 'Asteria Gift';
-    BANNER.img = pending || '';
-    bannerSave();
-    const msg = document.getElementById('bmsg');
-    if (msg) msg.innerHTML = '<div class="msg ok">Сохранено ✓</div>';
-    setTimeout(() => { location.hash = '#/'; }, 600);
+  document.getElementById('b_save').onclick = async () => {
+    const btn=document.getElementById('b_save'), msg=document.getElementById('bmsg');
+    const next={title:document.getElementById('b_title').value.trim() || 'Asteria Gift',img:pending || ''};
+    btn.disabled=true;
+    try { await saveSetting('ag_banner',next); BANNER=next; msg.innerHTML='<div class="msg ok">Сохранено в Supabase ✓</div>'; }
+    catch(e) { msg.innerHTML='<div class="msg err">'+esc(admErr(e))+'</div>'; }
+    finally { btn.disabled=false; }
   };
 }
 
@@ -1096,21 +1093,16 @@ window.admInfoEdit = function admInfoEdit(key) {
 
   document.getElementById('ii_cancel').onclick = () => { location.hash = '#/info/' + key; };
 
-  document.getElementById('ii_save').onclick = () => {
+  document.getElementById('ii_save').onclick = async () => {
     const intro = document.getElementById('ii_intro').value.trim();
     const qs = [...document.querySelectorAll('.ii_q')].map(e => e.value.trim());
     const as = [...document.querySelectorAll('.ii_a')].map(e => e.value.trim());
     const items = qs.map((q, i) => [q || '—', as[i] || '']);
-    INFO[key].intro = intro;
-    INFO[key].items = items;
-    try {
-      const toSave = {};
-      Object.keys(INFO).forEach(k => { toSave[k] = { intro: INFO[k].intro, items: INFO[k].items }; });
-      localStorage.setItem('ag_info', JSON.stringify(toSave));
-    } catch(e) {}
-    const msg = document.getElementById('amsg');
-    if (msg) msg.innerHTML = '<div class="msg ok">Сохранено ✓</div>';
-    setTimeout(() => { location.hash = '#/info/' + key; }, 800);
+    const btn=document.getElementById('ii_save'), msg=document.getElementById('amsg');
+    btn.disabled=true;
+    try { await saveSetting('ag_info_'+key,{intro,items}); Object.assign(INFO[key],{intro,items}); msg.innerHTML='<div class="msg ok">Сохранено в Supabase ✓</div>'; }
+    catch(e) { msg.innerHTML='<div class="msg err">'+esc(admErr(e))+'</div>'; }
+    finally { btn.disabled=false; }
   };
 }
 
@@ -1139,6 +1131,7 @@ window.admInfoList = function admInfoList() {
       </div></div>`).join('')}
   </div>`;
 }
+route();
 </script>
 </body>
 </html>
