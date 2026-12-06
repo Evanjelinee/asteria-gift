@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <noscript><link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet"></noscript>
-<script defer src="https://telegram.org/js/telegram-web-app.js">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
 
 <script>(function(){var h=location.hash;if(/^#\/(p\/|admin)/.test(h))document.documentElement.className='np'})()</script>
 <style>
@@ -279,6 +279,16 @@
   footer.gl{position:relative;z-index:6;width:100%;padding:0 14px 28px;text-align:center;
     font-size:11px;letter-spacing:.14em;color:rgba(249,244,230,.38)}
   html,body{width:100%;max-width:100%;overflow-x:hidden;overscroll-behavior-x:none}
+
+  :root { --sab:env(safe-area-inset-bottom,0px); --sal:env(safe-area-inset-left,0px); --sar:env(safe-area-inset-right,0px); }
+  body { min-height:100vh; min-height:100dvh; padding:var(--sat) var(--sar) var(--sab) var(--sal); }
+  html.tg-mini { --sat:calc(max(env(safe-area-inset-top,0px),var(--tg-safe-area-inset-top,0px)) + var(--tg-content-safe-area-inset-top,0px) + 8px); --sab:calc(max(env(safe-area-inset-bottom,0px),var(--tg-safe-area-inset-bottom,0px)) + var(--tg-content-safe-area-inset-bottom,0px)); --sal:calc(max(env(safe-area-inset-left,0px),var(--tg-safe-area-inset-left,0px)) + var(--tg-content-safe-area-inset-left,0px)); --sar:calc(max(env(safe-area-inset-right,0px),var(--tg-safe-area-inset-right,0px)) + var(--tg-content-safe-area-inset-right,0px)); }
+  html.tg-mini body { min-height:var(--tg-viewport-stable-height,100dvh); background-attachment:scroll; }
+  html.tg-mini.tg-full { --sat:calc(max(env(safe-area-inset-top,0px),var(--tg-safe-area-inset-top,0px)) + max(48px,var(--tg-content-safe-area-inset-top,0px)) + 8px); }
+  html.tg-mini .modal { padding:calc(var(--sat) + 12px) calc(var(--sar) + 12px) calc(var(--sab) + 12px) calc(var(--sal) + 12px); overflow-y:auto; }
+  html.tg-mini .dlg { max-height:100%; overflow-y:auto; }
+  html.tg-mini { scroll-padding-top:var(--sat); scroll-padding-bottom:var(--sab); }
+  @media(max-width:480px) { html.tg-mini .page { padding-left:10px; padding-right:10px; } html.tg-mini .ad input,html.tg-mini .ad textarea,html.tg-mini .ad select { font-size:16px; } html.tg-mini .ad .it { flex-wrap:wrap; } html.tg-mini .ad .it .ops { margin-left:auto; } }
 </style>
 </head>
 <body>
@@ -358,12 +368,27 @@ const LBL = { in_stock:'В наличии', out_of_stock:'Нет в наличи
 const fmt = p => new Intl.NumberFormat('ru-RU').format(p.price) + ' ' + (SYM[p.currency] || p.currency);
 const avitoOk = u => /^https:\/\/(www\.|m\.)?avito\.ru\/[^/]+\/[^/]+\/[^/]+_\d+\/?(\\?.*)?$/i.test((u || '').trim());
 const tg = window.Telegram && Telegram.WebApp;
-if (tg) {
-  tg.ready(); tg.expand();
-  try { tg.disableVerticalSwipes && tg.disableVerticalSwipes(); } catch (e) {}
-  tg.setHeaderColor && tg.setHeaderColor('#0b2c14');
-  tg.setBackgroundColor && tg.setBackgroundColor('#0b2c14');
-  try { if (tg.isVersionAtLeast && tg.isVersionAtLeast('8.0') && tg.requestFullscreen && !tg.isFullscreen && /^(android|ios)/.test(tg.platform || '')) tg.requestFullscreen(); } catch (e) {}
+if (tg && (tg.initData || (tg.platform && tg.platform !== 'unknown'))) {
+  const root = document.documentElement;
+  root.classList.add('tg-mini');
+  const safe = () => {
+    root.classList.toggle('tg-full', !!tg.isFullscreen);
+    for (const [prefix, inset] of [['safe-area',tg.safeAreaInset],['content-safe-area',tg.contentSafeAreaInset]]) {
+      if (inset) for (const side of ['top','right','bottom','left']) {
+        if (Number.isFinite(inset[side])) root.style.setProperty('--tg-'+prefix+'-inset-'+side, Math.max(0,inset[side])+'px');
+      }
+    }
+  };
+  const attempt = fn => { try { fn(); } catch (_) {} };
+  safe();
+  for (const event of ['safeAreaChanged','contentSafeAreaChanged','viewportChanged','fullscreenChanged','fullscreenFailed']) attempt(() => tg.onEvent(event,safe));
+  attempt(() => tg.setHeaderColor('#0b2c14'));
+  attempt(() => tg.setBackgroundColor('#040d07'));
+  attempt(() => tg.setBottomBarColor('#040d07'));
+  attempt(() => tg.expand());
+  attempt(() => tg.disableVerticalSwipes());
+  attempt(() => tg.ready());
+  attempt(() => { if (tg.isVersionAtLeast('8.0') && typeof tg.requestFullscreen === 'function' && !tg.isFullscreen && /^(android|ios)$/.test(tg.platform)) tg.requestFullscreen(); });
 }
 const TG_URL = 'https://t.me/asteriagiftt';
 const openAvito = u => { if (!u) return; tg && tg.openLink ? tg.openLink(u) : window.open(u, '_blank', 'noopener,noreferrer'); };
